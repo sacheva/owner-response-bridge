@@ -1,0 +1,21 @@
+[
+  ".github/workflows/neutral-bridge-ci.yml",
+  ".github/workflows/neutral-bridge-worker.yml",
+  "neutral-bridge/EXPORT_ALLOWLIST.json",
+  "neutral-bridge/README.md",
+  "neutral-bridge/docs/runbook.md",
+  "neutral-bridge/scripts/export-audit.mjs",
+  "neutral-bridge/src/adapters/github-app.mjs",
+  "neutral-bridge/src/adapters/github-run.mjs",
+  "neutral-bridge/src/adapters/github-state.mjs",
+  "neutral-bridge/src/adapters/telegram.mjs",
+  "neutral-bridge/src/crypto-journal.mjs",
+  "neutral-bridge/src/engine.mjs",
+  "neutral-bridge/src/journal.mjs",
+  "neutral-bridge/src/protocol.mjs",
+  "neutral-bridge/test/adapters.test.mjs",
+  "neutral-bridge/test/crypto.test.mjs",
+  "neutral-bridge/test/engine.test.mjs",
+  "neutral-bridge/test/journal.test.mjs",
+  "neutral-bridge/worker.mjs"
+]

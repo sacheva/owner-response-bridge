@@ -1,0 +1,92 @@
+name: Neutral owner-response worker
+
+on:
+  schedule:
+    - cron: '11,41 * * * *'
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Explicit owner-controlled operation
+        required: true
+        type: choice
+        options:
+          - enroll
+          - test
+          - activate
+          - poll
+          - verify
+        default: poll
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: neutral-owner-response-single-consumer
+  cancel-in-progress: false
+
+jobs:
+  bridge:
+    if: >-
+      endsWith(github.repository, '/owner-response-bridge') &&
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'schedule' && vars.BRIDGE_MODE == 'active') ||
+      (github.event_name == 'workflow_dispatch' &&
+      ((vars.BRIDGE_MODE == 'commissioning' && (inputs.operation == 'enroll' || inputs.operation == 'test')) ||
+      (vars.BRIDGE_MODE == 'activation' && inputs.operation == 'activate') ||
+      (vars.BRIDGE_MODE == 'active' && (inputs.operation == 'poll' || inputs.operation == 'verify')))))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: owner-response-live
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify trusted main and Node LTS
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"
+          test "$(git status --porcelain --untracked-files=no)" = ""
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/neutral-bridge-worker.yml@refs/heads/main"
+          node -e "if (Number(process.versions.node.split('.')[0]) < 22) process.exit(1)"
+      - name: Run one bounded owner-response cycle
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BRIDGE_MODE: ${{ vars.BRIDGE_MODE }}
+          BRIDGE_PROTECTION_VERIFIED: ${{ vars.BRIDGE_PROTECTION_VERIFIED }}
+          BRIDGE_EXCLUSIVE_CONSUMER_VERIFIED: ${{ vars.BRIDGE_EXCLUSIVE_CONSUMER_VERIFIED }}
+          BRIDGE_OPERATION: ${{ github.event_name == 'workflow_dispatch' && inputs.operation || 'poll' }}
+          BRIDGE_REPOSITORY_OWNER: ${{ github.repository_owner }}
+          BRIDGE_REPOSITORY_NAME: ${{ github.event.repository.name }}
+          BRIDGE_REPOSITORY_ID: ${{ vars.BRIDGE_REPOSITORY_ID }}
+          BRIDGE_WORKFLOW_ID: ${{ vars.BRIDGE_WORKFLOW_ID }}
+          BRIDGE_MAIN_RULESET_FINGERPRINT: ${{ vars.BRIDGE_MAIN_RULESET_FINGERPRINT }}
+          STATE_REPOSITORY_TOKEN: ${{ secrets.STATE_REPOSITORY_TOKEN }}
+          STATE_TOKEN_SCOPE_VERIFIED: ${{ vars.STATE_TOKEN_SCOPE_VERIFIED }}
+          STATE_REPOSITORY_OWNER: ${{ vars.STATE_REPOSITORY_OWNER }}
+          STATE_REPOSITORY_NAME: ${{ vars.STATE_REPOSITORY_NAME }}
+          STATE_REPOSITORY_ID: ${{ vars.STATE_REPOSITORY_ID }}
+          STATE_BRANCH: ${{ vars.STATE_BRANCH }}
+          STATE_RULESET_FINGERPRINT: ${{ vars.STATE_RULESET_FINGERPRINT }}
+          STATE_GENESIS_SHA: ${{ vars.STATE_GENESIS_SHA }}
+          PRIVATE_REPOSITORY_OWNER: ${{ vars.PRIVATE_REPOSITORY_OWNER }}
+          PRIVATE_REPOSITORY_NAME: ${{ vars.PRIVATE_REPOSITORY_NAME }}
+          PRIVATE_REPOSITORY_ID: ${{ vars.PRIVATE_REPOSITORY_ID }}
+          PRIVATE_ISSUE_NUMBER: ${{ vars.PRIVATE_ISSUE_NUMBER }}
+          OWNER_LOGIN: ${{ vars.OWNER_LOGIN }}
+          GITHUB_APP_ID: ${{ vars.GITHUB_APP_ID }}
+          GITHUB_APP_BOT_USER_ID: ${{ vars.GITHUB_APP_BOT_USER_ID }}
+          GITHUB_APP_INSTALLATION_ID: ${{ vars.GITHUB_APP_INSTALLATION_ID }}
+          GITHUB_APP_PRIVATE_KEY: ${{ secrets.GITHUB_APP_PRIVATE_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_BOT_ID: ${{ vars.TELEGRAM_BOT_ID }}
+          TELEGRAM_OWNER_USER_ID: ${{ secrets.TELEGRAM_OWNER_USER_ID }}
+          TELEGRAM_PRIVATE_CHAT_ID: ${{ secrets.TELEGRAM_PRIVATE_CHAT_ID }}
+          TELEGRAM_OWNER_EPOCH: ${{ vars.TELEGRAM_OWNER_EPOCH }}
+          JOURNAL_MASTER_KEY: ${{ secrets.JOURNAL_MASTER_KEY }}
+        shell: bash
+        run: node neutral-bridge/worker.mjs
