@@ -83,6 +83,7 @@ Set the three verification flags to true only after the corresponding independen
 ## Normal operation
 
 - The worker runs only on protected main, on a bounded schedule or an explicit manual dispatch.
+- When no question is open, the worker still checks Telegram updates at the current durable cursor. It never advances the cursor or acknowledges updates in this idle path; returned updates are surfaced as `INBOX_PENDING`. A successful inbox check appends `INBOX_CHECK` at most once per 12 hours, not on every scheduled poll. With a nonzero cursor, a gap of six days or more since the last check remains a hard stop; never reset or skip the offset.
 - It reads only the pinned private issue and one private Telegram chat.
 - It sends only validated, versioned owner questions. If a question changes after it has been sent, close the old comment and create a new decision comment with a new ID; an in-place edit changes the digest and stale replies are rejected.
 - It stores the decision in the encrypted journal, publishes a constrained issue receipt, verifies the readback, acknowledges the owner and advances the cursor in that order.
