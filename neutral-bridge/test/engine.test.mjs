@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {OwnerBridge} from '../src/engine.mjs';
-import {selectReviewableReceipt,validateQuestion} from '../src/protocol.mjs';
+import {selectReviewableReceipt,validateQuestion,reduce} from '../src/protocol.mjs';
 
 class MemoryJournal {
   constructor(){this.events=[];}
@@ -410,7 +410,7 @@ test('source cannot be open over 23 hours and cannot revive after 24h',async()=>
  assert.throws(()=>validateQuestion(within,within.expiresAt),
    e=>e.code==='QUESTION_INVALID_OR_EXPIRED');
 });
-test('seven days of scheduled idle polls refresh inbox coverage without cursor movement or per-poll journal writes',async()=>{
+test('scheduled empty polls refresh poll freshness but do not extend the update-ID horizon',async()=>{
  const s=setup(),active=await commission(s);
  let now=110,polls=0;
  const original=s.telegram.getUpdates.bind(s.telegram);
@@ -418,48 +418,97 @@ test('seven days of scheduled idle polls refresh inbox coverage without cursor m
  const idle=new OwnerBridge({identity,telegram:s.telegram,issue:s.issue,journal:s.journal,
    runVerifier:active.runVerifier,clock:()=>now,config:{
      mode:'ACTIVE',exclusiveConsumer:true,protectionVerified:true,run}});
- for(let i=1;i<=7*48;i++){
+ for(let i=1;i<6*48;i++){
    now=110+i*1800;
    assert.deepEqual(await idle.observeIdleInbox(),[]);
  }
  const state=await idle.state();
- assert.equal(polls,7*48);
+ assert.equal(polls,6*48-1);
  assert.equal(state.cursor,1);
- assert.equal(state.inboxSeenAt,now);
- assert.equal(s.journal.events.filter(e=>e.type==='INBOX_CHECK').length,15);
+ assert.equal(state.inboxSeenAt,110+264*1800);
+ assert.equal(state.lastUpdateAt,110);
+ assert.equal(state.lastUpdateId,0);
  const fresh={...question,id:8,version:now-100,digest:'c'.repeat(64),expiresAt:now+3600};
  assert.equal(await idle.sendQuestion(fresh),'QUESTION_SENT');
 });
-test('idle inbox observation never acknowledges or advances over unread Telegram updates',async()=>{
+test('six days without new Telegram updates stop despite successful scheduled idle polls',async()=>{
  const s=setup(),active=await commission(s);
+ let now=110;
+ const idle=new OwnerBridge({identity,telegram:s.telegram,issue:s.issue,journal:s.journal,
+   runVerifier:active.runVerifier,clock:()=>now,config:{
+     mode:'ACTIVE',exclusiveConsumer:true,protectionVerified:true,run}});
+ for(let i=1;i<6*48;i++){
+   now=110+i*1800;
+   assert.deepEqual(await idle.observeIdleInbox(),[]);
+ }
+ now=110+6*86400;
+ const fresh={...question,id:8,version:now-100,digest:'c'.repeat(64),expiresAt:now+3600};
+ const before=s.telegram.sent.length;
+ await assert.rejects(()=>idle.observeIdleInbox(),
+   e=>e.code==='INBOX_OFFSET_GAP_MANUAL_REVIEW');
+ await assert.rejects(()=>idle.sendQuestion(fresh),
+   e=>e.code==='INBOX_OFFSET_GAP_MANUAL_REVIEW');
+ const state=await idle.state();
+ assert.equal(state.cursor,1);
+ assert.equal(state.lastUpdateAt,110);
+ assert.equal(state.inboxSeenAt,110+264*1800);
+ assert.equal(s.telegram.sent.length,before);
+});
+test('23-hour polling outage stops before Telegram retention can expire updates',async()=>{
+ const s=setup(),active=await commission(s),now=110+23*3600+1;
+ const late=new OwnerBridge({identity,telegram:s.telegram,issue:s.issue,journal:s.journal,
+   runVerifier:active.runVerifier,clock:()=>now,config:{
+     mode:'ACTIVE',exclusiveConsumer:true,protectionVerified:true,run}});
+ const fresh={...question,id:8,version:now-100,digest:'c'.repeat(64),expiresAt:now+3600};
+ const before=s.telegram.sent.length;
+ await assert.rejects(()=>late.observeIdleInbox(),
+   e=>e.code==='INBOX_POLL_GAP_MANUAL_REVIEW');
+ await assert.rejects(()=>late.sendQuestion(fresh),
+   e=>e.code==='INBOX_POLL_GAP_MANUAL_REVIEW');
+ assert.equal((await late.state()).cursor,1);
+ assert.equal(s.telegram.sent.length,before);
+});
+test('idle inbox records new update activity once without acknowledging or advancing cursor',async()=>{
+ const s=setup(),active=await commission(s);
+ let now=110+3600;
+ const idle=new OwnerBridge({identity,telegram:s.telegram,issue:s.issue,journal:s.journal,
+   runVerifier:active.runVerifier,clock:()=>now,config:{
+     mode:'ACTIVE',exclusiveConsumer:true,protectionVerified:true,run}});
  const update={update_id:1,message:{message_id:92,date:106,text:'unbound message',
    from:{id:40,is_bot:false},chat:{id:50,type:'private'}}};
  s.telegram.updates.push(update);
- const pending=await active.observeIdleInbox();
- assert.deepEqual(pending,[update]);
- const state=await active.state();
+ assert.deepEqual(await idle.observeIdleInbox(),[update]);
+ let state=await idle.state();
  assert.equal(state.cursor,1);
+ assert.equal(state.lastUpdateAt,now);
+ assert.equal(state.lastUpdateId,1);
+ assert.equal(s.journal.events.filter(e=>e.type==='INBOX_ACTIVITY').length,1);
+ now+=3600;
+ assert.deepEqual(await idle.observeIdleInbox(),[update]);
+ state=await idle.state();
+ assert.equal(state.cursor,1);
+ assert.equal(state.lastUpdateAt,110+3600);
+ assert.equal(s.journal.events.filter(e=>e.type==='INBOX_ACTIVITY').length,1);
  assert.deepEqual(await s.telegram.getUpdates(state.cursor),[update]);
  assert.equal(s.journal.events.filter(e=>e.type==='CURSOR').length,1);
 });
-test('six-day no-inbox checkpoint blocks old high offset without Telegram reset',async()=>{
- const s=setup(),active=await commission(s);
- const state=await active.state();
- assert.equal(state.cursor,1);assert.equal(state.inboxSeenAt,110);
- const now=110+6*86400+1;
- const late=new OwnerBridge({identity,telegram:s.telegram,issue:s.issue,journal:s.journal,
-   runVerifier:active.runVerifier,clock:()=>now,config:{
-     mode:'ACTIVE',exclusiveConsumer:true,protectionVerified:true,
-     run:{...run,runId:102}}});
- const freshQuestion={...question,id:8,version:now-100,expiresAt:now+100};
- const before=s.telegram.sent.length;
- await assert.rejects(()=>late.sendQuestion(freshQuestion),
-   e=>e.code==='INBOX_OFFSET_GAP_MANUAL_REVIEW');
- await assert.rejects(()=>late.observeIdleInbox(),
-   e=>e.code==='INBOX_OFFSET_GAP_MANUAL_REVIEW');
- assert.equal(s.telegram.sent.length,before);
- assert.equal((await late.state()).cursor,1);
- assert.equal((await late.state()).inboxSeenAt,110);
+test('legacy journal derives update-ID activity from the check before its durable TEST reply',()=>{
+ const state=reduce([
+   {type:'ENROLL',...identity},
+   {type:'TEST_INTENT'},
+   {type:'TEST_BOUND',messageId:1,sentAt:100},
+   {type:'INBOX_CHECK',at:110},
+   {type:'TEST_REPLY_SEEN',updateId:0,messageId:2},
+   {type:'TEST_ACK_INTENT'},
+   {type:'TEST_ACKED'},
+   {type:'CURSOR',next:1},
+   {type:'TEST_COMPLETE',run},
+   {type:'ACTIVATE'}
+ ]);
+ assert.equal(state.mode,'ACTIVE');
+ assert.equal(state.cursor,1);
+ assert.equal(state.lastUpdateAt,110);
+ assert.equal(state.lastUpdateId,0);
 });
 test('rollback disables future operation',async()=>{
   const s=setup();await s.bridge.enroll();assert.equal(await s.bridge.rollback(),'OFF');
