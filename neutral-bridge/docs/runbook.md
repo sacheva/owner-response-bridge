@@ -17,7 +17,7 @@ Export into a new empty Git history from the exact reviewed allowlist. Never pus
 - Verify effective rules independently. A missing or hidden bypass list is not proof of an empty list.
 - Install a narrowly scoped GitHub App only on the selected private repository: Issues write and Metadata read; no Contents, Administration or Actions write.
 - Restrict the App installation token to the single private repository and verify App ID, installation ID, stable bot user ID and repository ID.
-- Use a separate state-only credential with Contents write only on the state repository. The private application repository must return 404; the public bridge repository may be readable, but the credential must have push=false and admin=false there.
+- Use a separate fine-grained PAT selected for only the state repository (Contents read/write and Metadata read, no other grants). Independently inspect that token's selected-repository and permissions configuration in GitHub Settings. The private application repository must return 404; verify the exact public state and bridge repository identities and the enforced state ruleset. Public repository `permissions` fields are not proof of the token's actual grant.
 - Use a separate read-only workflow token for completed run metadata.
 - Pin repository IDs, genesis, workflow ID, App ID, installation ID, bot ID and ruleset fingerprints in protected configuration.
 - Store the journal master key, Telegram token, App private key and owner/chat identifiers only in protected secrets. Never place them in source, logs, artifacts or workflow inputs.
@@ -53,6 +53,19 @@ a separate authorized reviewer must verify the active public-repository
 rulesets, their real bypass actors and pinned fingerprints before setting
 the protection-verified flag. No unsupported `administration` workflow
 permission or expanded token is allowed.
+
+For an owner-owned fine-grained PAT, `GET /repos/{owner}/{public_repo}` may report
+`permissions.admin=true` and `permissions.push=true` for **both** public repositories:
+that object describes the account's repository role, not the PAT's selected-repository
+scope. Do not use it to prove or disprove write access. The runtime verifies the
+private repository returns 404, both public repository IDs, and the active pinned
+state ruleset without issuing a write probe to the bridge. These read-only checks
+cannot independently prove that the token lacks public bridge Contents write.
+The privileged reviewer must separately verify in GitHub PAT settings that **only**
+the state repository is selected and only Contents read/write plus Metadata read
+are granted. A 403 for administration alone is not proof of absent Contents write.
+Keep `STATE_TOKEN_SCOPE_VERIFIED` false until both the independent scope review
+and runtime read-only verification succeed. Never put PAT credentials in logs or issues.
 
 Set the three verification flags to true only after the corresponding independent checks have been recorded. The workflow remains disabled when BRIDGE_MODE is unset or off.
 
