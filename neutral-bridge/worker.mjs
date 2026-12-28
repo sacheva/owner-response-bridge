@@ -77,7 +77,8 @@ else if(operation==='test') {
       const receipted=new Set([...current.receipts.values()].map(r=>r.questionId));
       const stale=[...ids].filter(id=>!current.invalidated.has(id)&&!receipted.has(id));
       for(const id of stale) await bridge.invalidate(id,'SOURCE_MISSING_OR_CLOSED');
-      result=stale.length?'SOURCE_INVALIDATED':'IDLE';
+      const pending=await bridge.observeIdleInbox();
+      result=pending.length?'INBOX_PENDING':stale.length?'SOURCE_INVALIDATED':'IDLE';
     } else {
       const q=questions[0],binding=current.questions.get(q.id),intent=current.intents.get(q.id);
       const receiptExists=[...current.receipts.values()].some(r=>r.questionId===q.id);
