@@ -155,7 +155,7 @@ test('read-only review rejects edited source, replaced receipt or duplicate corr
  await assert.rejects(()=>adapter.verifyPublishedReceipt(receipt,55),
    e=>e.code==='RECEIPT_PUBLICATION_UNVERIFIED');
 });
-test('state token must be isolated and match pinned active ruleset',async()=>{
+test('state PAT owner-role permissions do not replace identity and ruleset checks',async()=>{
  const owner='state-owner',repository='state-repo',branch='owner-response-state';
  const rules=[{type:'non_fast_forward'},{type:'deletion'},{type:'required_linear_history'}];
  const ruleset={id:21,source_type:'Repository',source:owner+'/'+repository,target:'branch',
@@ -166,23 +166,54 @@ test('state token must be isolated and match pinned active ruleset',async()=>{
    '{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+canonical(value[k])).join(',')+'}';
  const fingerprint=createHash('sha256').update(canonical(Object.fromEntries(
    ['id','source_type','source','target','enforcement','conditions','rules','updated_at'].map(k=>[k,ruleset[k]])))).digest('hex');
- let privateVisible=false;
- const fetchImpl=async url=>{
+ const ownerRole={admin:true,maintain:true,push:true,triage:true,pull:true};
+ let privateVisible=false,bridgeId=31,stateId=30,bridgePublic=true,statePublic=true;
+ const calls=[];
+ const fetchImpl=async (url,options={})=>{
    const path=new URL(url).pathname;
-   if(path==='/repos/state-owner/state-repo')return response(200,{id:30,full_name:'state-owner/state-repo',private:false,permissions:{push:true,admin:false,maintain:false,triage:false,pull:true}});
-   if(path==='/repos/bridge-owner/bridge-repo')return response(200,{id:31,full_name:'bridge-owner/bridge-repo',private:false,permissions:{push:false,admin:false,maintain:false,triage:false,pull:true}});
-   if(path==='/repos/private-owner/private-repo')return response(privateVisible?200:404,privateVisible?{id:99,full_name:'private-owner/private-repo'}:{});
-   if(path.endsWith('/rules/branches/owner-response-state'))return response(200,rules.map(r=>({...r,ruleset_id:21,ruleset_source_type:'Repository',ruleset_source:'state-owner/state-repo'})));
+   calls.push({path,method:options.method||'GET'});
+   assert.equal(options.method||'GET','GET','identity verification must never write');
+   if(path==='/repos/state-owner/state-repo')
+     return response(200,{id:stateId,full_name:'state-owner/state-repo',private:!statePublic,permissions:ownerRole});
+   if(path==='/repos/bridge-owner/bridge-repo')
+     return response(200,{id:bridgeId,full_name:'bridge-owner/bridge-repo',private:!bridgePublic,permissions:ownerRole});
+   if(path==='/repos/private-owner/private-repo')
+     return response(privateVisible?200:404,privateVisible?{id:99,full_name:'private-owner/private-repo'}:{});
+   if(path.endsWith('/rules/branches/owner-response-state'))
+     return response(200,rules.map(r=>({...r,ruleset_id:21,ruleset_source_type:'Repository',ruleset_source:'state-owner/state-repo'})));
    if(path.endsWith('/rulesets/21'))return response(200,ruleset);
-   if(path.endsWith('/git/ref/heads/owner-response-state'))return response(200,{ref:'refs/heads/owner-response-state',object:{type:'commit',sha:'a'.repeat(40)}});
+   if(path.endsWith('/git/ref/heads/owner-response-state'))
+     return response(200,{ref:'refs/heads/owner-response-state',object:{type:'commit',sha:'a'.repeat(40)}});
    throw new Error('unexpected state endpoint '+path);
  };
  const adapter=new GitHubStateAdapter({token:'state-token',owner,repository,repositoryId:30,branch,
    rulesetFingerprint:fingerprint,bridgeRepository:{owner:'bridge-owner',repository:'bridge-repo',id:31},
    privateRepository:{owner:'private-owner',repository:'private-repo',id:32},fetchImpl});
+ // GitHub returns the account owner's role for both public repositories, not PAT's scopes.
  assert.equal((await adapter.readRef()).object.sha,'a'.repeat(40));
+ assert.deepEqual([...new Set(calls.map(x=>x.method))],['GET']);
  privateVisible=true;
  await assert.rejects(()=>adapter.readRef(),e=>e.code==='STATE_TOKEN_HAS_PRIVATE_REPOSITORY_ACCESS');
+ privateVisible=false;
+ bridgeId=999;
+ await assert.rejects(()=>adapter.readRef(),e=>e.code==='STATE_BRIDGE_REPOSITORY_UNVERIFIED');
+ bridgeId=31;
+ bridgePublic=false;
+ await assert.rejects(()=>adapter.readRef(),e=>e.code==='STATE_BRIDGE_REPOSITORY_UNVERIFIED');
+ bridgePublic=true;
+ stateId=999;
+ await assert.rejects(()=>adapter.readRef(),e=>e.code==='STATE_REPOSITORY_IDENTITY_INVALID');
+ stateId=30;
+ statePublic=false;
+ await assert.rejects(()=>adapter.readRef(),e=>e.code==='STATE_REPOSITORY_IDENTITY_INVALID');
+ statePublic=true;
+ ruleset.bypass_actors=[{actor_id:77}];
+ await assert.rejects(()=>adapter.readRef(),e=>e.code==='STATE_RULESET_FINGERPRINT_MISMATCH');
+ ruleset.bypass_actors=[];
+ ruleset.enforcement='evaluate';
+ await assert.rejects(()=>adapter.readRef(),e=>e.code==='STATE_RULESET_FINGERPRINT_MISMATCH');
+ ruleset.enforcement='active';
+ assert.equal((await adapter.readRef()).object.sha,'a'.repeat(40));
 });
 test('GitHub run verifier checks the pinned active main ruleset',async()=>{
  const ruleset={id:11,source_type:'Repository',source:'bridge-owner/bridge',target:'branch',enforcement:'active',
