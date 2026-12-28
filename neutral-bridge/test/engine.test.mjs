@@ -455,7 +455,7 @@ test('six-day no-inbox checkpoint blocks old high offset without Telegram reset'
  const before=s.telegram.sent.length;
  await assert.rejects(()=>late.sendQuestion(freshQuestion),
    e=>e.code==='INBOX_OFFSET_GAP_MANUAL_REVIEW');
- await assert.rejects(()=>late.observeInbox(state),
+ await assert.rejects(()=>late.observeIdleInbox(),
    e=>e.code==='INBOX_OFFSET_GAP_MANUAL_REVIEW');
  assert.equal(s.telegram.sent.length,before);
  assert.equal((await late.state()).cursor,1);
