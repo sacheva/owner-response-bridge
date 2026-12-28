@@ -55,6 +55,7 @@ jobs:
             const rs=await get('/rulesets/'+id);
             const keys=['id','source_type','source','target','enforcement','conditions','rules','updated_at'];
             const info=Object.fromEntries(keys.map(k=>[k,rs[k]]));
+            console.log('RULESET_FIELDS',JSON.stringify(info));
             console.log('RULESET_CHECK',JSON.stringify({
               id,valid_source:rs.source_type==='Repository'&&rs.source===repo,
               active:rs.enforcement==='active'&&rs.target==='branch',
