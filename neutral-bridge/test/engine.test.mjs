@@ -427,7 +427,7 @@ test('seven days of scheduled idle polls refresh inbox coverage without cursor m
  assert.equal(state.cursor,1);
  assert.equal(state.inboxSeenAt,now);
  assert.equal(s.journal.events.filter(e=>e.type==='INBOX_CHECK').length,15);
- const fresh={...question,id:8,version:2,digest:'c'.repeat(64),expiresAt:now+3600};
+ const fresh={...question,id:8,version:now-100,digest:'c'.repeat(64),expiresAt:now+3600};
  assert.equal(await idle.sendQuestion(fresh),'QUESTION_SENT');
 });
 test('idle inbox observation never acknowledges or advances over unread Telegram updates',async()=>{
