@@ -474,6 +474,7 @@ test('idle inbox records new update activity once without acknowledging or advan
  const idle=new OwnerBridge({identity,telegram:s.telegram,issue:s.issue,journal:s.journal,
    runVerifier:active.runVerifier,clock:()=>now,config:{
      mode:'ACTIVE',exclusiveConsumer:true,protectionVerified:true,run}});
+ const activityBefore=s.journal.events.filter(e=>e.type==='INBOX_ACTIVITY').length;
  const update={update_id:1,message:{message_id:92,date:106,text:'unbound message',
    from:{id:40,is_bot:false},chat:{id:50,type:'private'}}};
  s.telegram.updates.push(update);
@@ -482,13 +483,13 @@ test('idle inbox records new update activity once without acknowledging or advan
  assert.equal(state.cursor,1);
  assert.equal(state.lastUpdateAt,now);
  assert.equal(state.lastUpdateId,1);
- assert.equal(s.journal.events.filter(e=>e.type==='INBOX_ACTIVITY').length,1);
+ assert.equal(s.journal.events.filter(e=>e.type==='INBOX_ACTIVITY').length,activityBefore+1);
  now+=3600;
  assert.deepEqual(await idle.observeIdleInbox(),[update]);
  state=await idle.state();
  assert.equal(state.cursor,1);
  assert.equal(state.lastUpdateAt,110+3600);
- assert.equal(s.journal.events.filter(e=>e.type==='INBOX_ACTIVITY').length,1);
+ assert.equal(s.journal.events.filter(e=>e.type==='INBOX_ACTIVITY').length,activityBefore+1);
  assert.deepEqual(await s.telegram.getUpdates(state.cursor),[update]);
  assert.equal(s.journal.events.filter(e=>e.type==='CURSOR').length,1);
 });
