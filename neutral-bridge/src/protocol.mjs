@@ -45,8 +45,16 @@ export function parseDecision(m,q,i,b,now) {
   if(!Number.isSafeInteger(m.update_id)||m.update_id<0) throw new Stop('UPDATE_ID_INVALID');
   return Object.freeze({kind,option:option||null,questionId:q.id,version:q.version,digest:q.digest,updateId:m.update_id});
 }
+function noteLegacyUpdate(s,updateId) {
+  if(!Number.isSafeInteger(updateId)||updateId<0||updateId<s.cursor)
+    throw new Stop('INBOX_ACTIVITY_INVALID');
+  if(s.lastUpdateId===null||updateId>s.lastUpdateId) {
+    if(s.inboxSeenAt===null) throw new Stop('INBOX_ACTIVITY_MISSING');
+    s.lastUpdateAt=s.inboxSeenAt;s.lastUpdateId=updateId;
+  }
+}
 export function reduce(events) {
-  const s={epoch:null,enrollmentIdentity:null,enrolled:false,testIntent:false,ignoredStart:new Set(),testBinding:null,testReplySeen:null,testAckIntent:false,testAcked:false,testFinalRun:null,testComplete:false,cursor:0,inboxSeenAt:null,disabled:false,
+  const s={epoch:null,enrollmentIdentity:null,enrolled:false,testIntent:false,ignoredStart:new Set(),testBinding:null,testReplySeen:null,testAckIntent:false,testAcked:false,testFinalRun:null,testComplete:false,cursor:0,inboxSeenAt:null,lastUpdateAt:null,lastUpdateId:null,disabled:false,
     intents:new Map(),questions:new Map(),receipts:new Map(),published:new Map(),finalized:new Map(),followups:new Map(),ackIntents:new Set(),acked:new Set(),invalidated:new Set(),mode:'OFF'};
   for(const e of events) {
     if(!e||typeof e.type!=='string') throw new Stop('JOURNAL_EVENT_INVALID');
@@ -65,11 +73,11 @@ export function reduce(events) {
         if(!s.testBinding||!Number.isSafeInteger(e.updateId)||e.updateId<s.cursor||
           s.ignoredStart.has(e.updateId)||s.testComplete)
           throw new Stop('TEST_START_DISPOSITION_INVALID');
-        s.ignoredStart.add(e.updateId);break;
+        noteLegacyUpdate(s,e.updateId);s.ignoredStart.add(e.updateId);break;
       case 'TEST_REPLY_SEEN':
         if(!s.testBinding||s.testReplySeen!==null||!Number.isSafeInteger(e.updateId)||
           e.updateId<s.cursor||!positive(e.messageId)) throw new Stop('TEST_REPLY_TRANSITION_INVALID');
-        s.testReplySeen={updateId:e.updateId,messageId:e.messageId};break;
+        noteLegacyUpdate(s,e.updateId);s.testReplySeen={updateId:e.updateId,messageId:e.messageId};break;
       case 'TEST_ACK_INTENT':
         if(!s.testReplySeen||s.testAckIntent||s.testAcked)
           throw new Stop('TEST_ACK_TRANSITION_INVALID');
@@ -100,7 +108,7 @@ export function reduce(events) {
       case 'RECEIPT':
         if(s.mode!=='ACTIVE'||!s.questions.has(e.questionId)||s.invalidated.has(e.questionId)||[...s.receipts.values()].some(r=>r.questionId===e.questionId)||
           (!Number.isSafeInteger(e.updateId)||e.updateId<0)||s.receipts.has(e.updateId)) throw new Stop('RECEIPT_TRANSITION_INVALID');
-        s.receipts.set(e.updateId,{...e});break;
+        noteLegacyUpdate(s,e.updateId);s.receipts.set(e.updateId,{...e});break;
       case 'RECEIPT_PUBLISHED':
         if(!s.receipts.has(e.updateId)||s.published.has(e.updateId)||!positive(e.commentId))
           throw new Stop('RECEIPT_PUBLISH_TRANSITION_INVALID');
@@ -118,7 +126,7 @@ export function reduce(events) {
           !['REVOKE','CONFLICT'].includes(e.kind)||s.followups.has(e.questionId)||
           ![...s.receipts.values()].some(r=>r.questionId===e.questionId&&r.updateId<e.updateId))
           throw new Stop('FOLLOWUP_TRANSITION_INVALID');
-        s.followups.set(e.questionId,{updateId:e.updateId,kind:e.kind});break;
+        noteLegacyUpdate(s,e.updateId);s.followups.set(e.questionId,{updateId:e.updateId,kind:e.kind});break;
       case 'ACK_INTENT':
         if(!s.published.has(e.updateId)||s.ackIntents.has(e.updateId)||s.acked.has(e.updateId))
           throw new Stop('ACK_TRANSITION_INVALID');
@@ -131,6 +139,12 @@ export function reduce(events) {
         if((!s.questions.has(e.questionId)&&!s.intents.has(e.questionId))||s.invalidated.has(e.questionId)||!text(e.reason,64))
           throw new Stop('INVALIDATION_TRANSITION_INVALID');
         s.invalidated.add(e.questionId);break;
+      case 'INBOX_ACTIVITY':
+        if(!positive(e.at)||!Number.isSafeInteger(e.updateId)||e.updateId<0||
+          e.updateId<s.cursor||(s.lastUpdateId!==null&&e.updateId<=s.lastUpdateId)||
+          (s.lastUpdateAt!==null&&e.at<s.lastUpdateAt))
+          throw new Stop('INBOX_ACTIVITY_INVALID');
+        s.lastUpdateAt=e.at;s.lastUpdateId=e.updateId;break;
       case 'INBOX_CHECK':
         if(!positive(e.at)||s.inboxSeenAt!==null&&e.at<s.inboxSeenAt)
           throw new Stop('INBOX_CHECK_INVALID');
