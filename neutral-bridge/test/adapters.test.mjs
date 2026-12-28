@@ -27,21 +27,32 @@ test('GitHub App adapter pins app, installation, bot and one private repository'
  const {privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
  const comments=[];
  const app={id:11,slug:'neutral-bridge'};
+ let bot={id:13,type:'Bot',login:'neutral-bridge[bot]'};
  const issueUrl='https://api.github.com/repos/private-owner/private-repo/issues/9';
  const fetchImpl=async(url,options={})=>{
    const u=new URL(url),path=u.pathname,method=options.method||'GET';
-   if(path==='/app')return response(200,app);
+   if(path==='/app'){
+     assert.match(options.headers.authorization,/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/);
+     return response(200,app);
+   }
    if(path==='/installation')throw new Error('JWT installation endpoint forbidden');
-   if(path==='/app/installations/12')return response(200,{id:12,app_id:11,permissions:{issues:'write',metadata:'read'}});
+   if(path==='/app/installations/12'){
+     assert.match(options.headers.authorization,/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/);
+     return response(200,{id:12,app_id:11,permissions:{issues:'write',metadata:'read'}});
+   }
    if(path==='/installation/repositories'){
      assert.equal(options.headers.authorization,'Bearer short-lived');
      return response(200,{total_count:1,repositories:[{id:14}]});
    }
-   if(path==='/users/neutral-bridge[bot]'){
-     assert.equal(options.headers.authorization,undefined);
-     return response(200,{id:13,type:'Bot'});
+   if(path==='/user/13'){
+     assert.equal(options.headers.authorization,'Bearer short-lived');
+     return response(200,bot);
    }
-   if(path==='/app/installations/12/access_tokens'){assert.deepEqual(JSON.parse(options.body).permissions,{issues:'write'});return response(201,{token:'short-lived',expires_at:new Date(Date.now()+3600000).toISOString(),
+   if(path==='/app/installations/12/access_tokens'){
+     assert.equal(method,'POST');
+     assert.match(options.headers.authorization,/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/);
+     assert.deepEqual(JSON.parse(options.body),{repository_ids:[14],permissions:{issues:'write'}});
+     return response(201,{token:'short-lived',expires_at:new Date(Date.now()+3600000).toISOString(),
      permissions:{issues:'write',metadata:'read'},repositories:[{id:14}]});}
    if(path==='/repos/private-owner/private-repo')return response(200,{id:14,full_name:'private-owner/private-repo',private:true,permissions:{push:false,admin:false,maintain:false,triage:false,pull:true}});
    if(path.endsWith('/issues/9/comments')&&method==='GET')return response(200,comments);
@@ -57,6 +68,13 @@ test('GitHub App adapter pins app, installation, bot and one private repository'
    repositoryOwner:'private-owner',repositoryName:'private-repo',repositoryId:14,issueNumber:9,
    ownerLogin:'owner-login',privateKey:privateKey.export({type:'pkcs8',format:'pem'}),fetchImpl});
  assert.equal((await adapter.verifyIdentity()).verified,true);
+ for(const bad of [{id:99,type:'Bot',login:'neutral-bridge[bot]'},
+   {id:13,type:'User',login:'neutral-bridge[bot]'},
+   {id:13,type:'Bot',login:'other-app[bot]'}]){
+   bot=bad;
+   await assert.rejects(()=>adapter.verifyIdentity(),e=>e.code==='APP_BOT_IDENTITY_INVALID');
+ }
+ bot={id:13,type:'Bot',login:'neutral-bridge[bot]'};
  const receipt={correlation:'a'.repeat(32),decisionId:1,digest:'b'.repeat(64),epoch:2,intent:'CHOICE',
    option:'A',outcome:'SAVED',run:{attempt:1,runId:3,sha:'c'.repeat(40),workflowId:4},updateId:0,version:1};
  assert.equal(await adapter.appendReceipt(receipt),55);
@@ -78,9 +96,9 @@ test('GitHub App question reader accepts exact trusted structured source only',a
      assert.equal(options.headers.authorization,'Bearer short-lived');
      return response(200,{total_count:1,repositories:[{id:14}]});
    }
-   if(path==='/users/neutral-bridge[bot]'){
-     assert.equal(options.headers.authorization,undefined);
-     return response(200,{id:13,type:'Bot'});
+   if(path==='/user/13'){
+     assert.equal(options.headers.authorization,'Bearer short-lived');
+     return response(200,{id:13,type:'Bot',login:'neutral-bridge[bot]'});
    }
    if(path==='/app/installations/12/access_tokens'){assert.deepEqual(JSON.parse(options.body).permissions,{issues:'write'});return response(201,{token:'short-lived',expires_at:new Date(Date.now()+3600000).toISOString(),
      permissions:{issues:'write',metadata:'read'},repositories:[{id:14}]});}
@@ -125,7 +143,10 @@ test('read-only review rejects edited source, replaced receipt or duplicate corr
    if(path==='/app')return response(200,{id:11,slug:'neutral-bridge'});
    if(path==='/app/installations/12')return response(200,{id:12,app_id:11,
      permissions:{issues:'write',metadata:'read'}});
-   if(path==='/users/neutral-bridge[bot]')return response(200,{id:13,type:'Bot'});
+   if(path==='/user/13'){
+     assert.equal(options.headers.authorization,'Bearer short-lived');
+     return response(200,{id:13,type:'Bot',login:'neutral-bridge[bot]'});
+   }
    if(path==='/app/installations/12/access_tokens')return response(201,{
      token:'short-lived',expires_at:new Date(Date.now()+3600000).toISOString(),
      permissions:{issues:'write',metadata:'read'},repositories:[{id:14}]});
