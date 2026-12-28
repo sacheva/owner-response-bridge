@@ -30,11 +30,20 @@ Export into a new empty Git history from the exact reviewed allowlist. Never pus
 Repository variables (never put their values in source):
 - Bridge: BRIDGE_MODE, BRIDGE_PROTECTION_VERIFIED, BRIDGE_EXCLUSIVE_CONSUMER_VERIFIED, BRIDGE_REPOSITORY_OWNER, BRIDGE_REPOSITORY_NAME, BRIDGE_REPOSITORY_ID, BRIDGE_WORKFLOW_ID, BRIDGE_MAIN_RULESET_FINGERPRINT.
 - State: STATE_TOKEN_SCOPE_VERIFIED, STATE_REPOSITORY_OWNER, STATE_REPOSITORY_NAME, STATE_REPOSITORY_ID, STATE_BRANCH, STATE_RULESET_FINGERPRINT, STATE_GENESIS_SHA.
-- Private issue/App: PRIVATE_REPOSITORY_OWNER, PRIVATE_REPOSITORY_NAME, PRIVATE_REPOSITORY_ID, PRIVATE_ISSUE_NUMBER, OWNER_LOGIN, GITHUB_APP_ID, GITHUB_APP_BOT_USER_ID, GITHUB_APP_INSTALLATION_ID.
+- Private issue/App: PRIVATE_REPOSITORY_OWNER, PRIVATE_REPOSITORY_NAME, PRIVATE_REPOSITORY_ID, PRIVATE_ISSUE_NUMBER, OWNER_LOGIN, PRIVATE_APP_ID, PRIVATE_APP_BOT_USER_ID, PRIVATE_APP_INSTALLATION_ID.
 - Telegram identity: TELEGRAM_BOT_ID, TELEGRAM_OWNER_EPOCH.
 
 Protected secrets:
-- STATE_REPOSITORY_TOKEN, JOURNAL_MASTER_KEY, GITHUB_APP_PRIVATE_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_OWNER_USER_ID, TELEGRAM_PRIVATE_CHAT_ID.
+- STATE_REPOSITORY_TOKEN, JOURNAL_MASTER_KEY, PRIVATE_APP_PRIVATE_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_OWNER_USER_ID, TELEGRAM_PRIVATE_CHAT_ID.
+
+GitHub reserves the `GITHUB_` prefix for runtime context. Configure the GitHub App
+under `PRIVATE_APP_ID`, `PRIVATE_APP_BOT_USER_ID`,
+`PRIVATE_APP_INSTALLATION_ID` (environment variables) and
+`PRIVATE_APP_PRIVATE_KEY` (environment secret) in repository settings.
+The worker workflow maps these settings to its existing process-only
+`GITHUB_APP_ID`, `GITHUB_APP_BOT_USER_ID`,
+`GITHUB_APP_INSTALLATION_ID` and `GITHUB_APP_PRIVATE_KEY` names.
+Never create repository secrets or variables beginning with `GITHUB_`.
 
 GITHUB_TOKEN is the workflow-provided token with supported read-only contents/actions permissions; it cannot write Issues or repository contents. It must not have Issues write; Issue #23 writes are performed only by the dedicated App token. Public GET requests for `/repos/{owner}/{repo}/rules/branches/main`,
 `/repos/{owner}/{repo}/rulesets/{id}` and completed workflow-run metadata must
