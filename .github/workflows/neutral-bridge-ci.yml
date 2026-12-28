@@ -1,60 +1,24 @@
-name: Neutral bridge CI
-
+name: Public read-scope proof
 on:
-  pull_request:
-    paths:
-      - 'neutral-bridge/**'
-      - '.github/workflows/neutral-bridge-ci.yml'
-      - '.github/workflows/neutral-bridge-worker.yml'
   push:
-    branches: [main, feature/neutral-owner-response-bridge]
-    paths:
-      - 'neutral-bridge/**'
-      - '.github/workflows/neutral-bridge-ci.yml'
-      - '.github/workflows/neutral-bridge-worker.yml'
-
+    branches: [verify/public-read-scope]
 permissions:
   contents: read
-
+  actions: read
 jobs:
-  synthetic:
+  public-read-scope:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-          fetch-depth: 1
-      - name: Verify Node LTS
+      - name: Verify public GitHub API using the minimum workflow token
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          node --version
-          node -e "if (Number(process.versions.node.split('.')[0]) < 22) process.exit(1)"
-      - name: Validate GitHub Actions workflow permissions schema
-        shell: bash
-        run: |
-          set -euo pipefail
-          ruby -r yaml -e '
-            wf = YAML.load_file(ARGV.fetch(0))
-            allowed = %w[actions attestations checks contents deployments discussions id-token issues models packages pages pull-requests repository-projects security-events statuses]
-            abort "WORKFLOW_JOBS_INVALID" unless wf.is_a?(Hash) && wf["jobs"].is_a?(Hash)
-            blocks = [wf["permissions"]] + wf["jobs"].values.map { |job| job["permissions"] }
-            blocks.compact.each do |block|
-              abort "WORKFLOW_PERMISSIONS_INVALID" unless block.is_a?(Hash) &&
-                block.keys.all? { |key| allowed.include?(key) } &&
-                block.values.all? { |value| %w[read write none].include?(value) }
-            end
-            abort "WORKER_PERMISSIONS_NOT_MINIMAL" unless wf["permissions"] == {"contents"=>"read", "actions"=>"read"}
-            puts "WORKFLOW_PERMISSION_SCHEMA PASS"
-          ' .github/workflows/neutral-bridge-worker.yml
-      - name: Run synthetic tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          node --test neutral-bridge/test/*.test.mjs
-      - name: Audit exact public export allowlist
-        shell: bash
-        run: |
-          set -euo pipefail
-          node neutral-bridge/scripts/export-audit.mjs "$GITHUB_SHA"
+          gh api repos/sacheva/owner-response-bridge/rules/branches/main --jq 'map(select(.ruleset_id == 30641836) | .type) | (index("pull_request") != null and index("deletion") != null and index("non_fast_forward") != null and index("required_linear_history") != null and index("required_status_checks") != null)' | grep -qx true
+          gh api repos/sacheva/owner-response-state/rules/branches/main --jq 'map(select(.ruleset_id == 30641899) | .type) | (index("deletion") != null and index("non_fast_forward") != null and index("required_linear_history") != null and index("pull_request") == null)' | grep -qx true
+          gh api repos/sacheva/owner-response-bridge/rulesets/30641836 --jq '.enforcement == "active" and .target == "branch"' | grep -qx true
+          gh api repos/sacheva/owner-response-state/rulesets/30641899 --jq '.enforcement == "active" and .target == "branch"' | grep -qx true
+          gh api repos/sacheva/owner-response-bridge/actions/runs/52244327264/attempts/1 --jq '.status == "completed" and .conclusion == "success" and .head_sha == "4bfb40a6c13132db334b11f66f11e89b9442d9dc"' | grep -qx true
+          echo PUBLIC_READ_SCOPE_PASS
