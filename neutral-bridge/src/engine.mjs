@@ -59,6 +59,12 @@ export class OwnerBridge {
         type:'INBOX_CHECK',at:this.clock()});
     return batch;
   }
+  async observeIdleInbox(){
+    const state=await this.preflight();
+    if(this.config.mode!=='ACTIVE'||state.mode!=='ACTIVE'||!state.testComplete)
+      throw new Stop('LIVE_MODE_NOT_READY');
+    return this.observeInbox(state);
+  }
   async enroll(){
     await this.preflight();const snap=await this.journal.read();
     if(snap.events.length) throw new Stop('JOURNAL_ALREADY_INITIALIZED');
