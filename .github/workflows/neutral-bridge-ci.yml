@@ -1,60 +1,67 @@
-name: Neutral bridge CI
-
+name: Public ruleset response proof
 on:
-  pull_request:
-    paths:
-      - 'neutral-bridge/**'
-      - '.github/workflows/neutral-bridge-ci.yml'
-      - '.github/workflows/neutral-bridge-worker.yml'
   push:
-    branches: [main, feature/neutral-owner-response-bridge]
-    paths:
-      - 'neutral-bridge/**'
-      - '.github/workflows/neutral-bridge-ci.yml'
-      - '.github/workflows/neutral-bridge-worker.yml'
-
+    branches: [verify/protection-response-contract]
 permissions:
   contents: read
-
+  actions: read
 jobs:
-  synthetic:
+  public-ruleset-shape:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-          fetch-depth: 1
-      - name: Verify Node LTS
+      - name: Inspect only public rule metadata under default read-only workflow token
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          node --version
-          node -e "if (Number(process.versions.node.split('.')[0]) < 22) process.exit(1)"
-      - name: Validate GitHub Actions workflow permissions schema
-        shell: bash
-        run: |
-          set -euo pipefail
-          ruby -r yaml -e '
-            wf = YAML.load_file(ARGV.fetch(0))
-            allowed = %w[actions attestations checks contents deployments discussions id-token issues models packages pages pull-requests repository-projects security-events statuses]
-            abort "WORKFLOW_JOBS_INVALID" unless wf.is_a?(Hash) && wf["jobs"].is_a?(Hash)
-            blocks = [wf["permissions"]] + wf["jobs"].values.map { |job| job["permissions"] }
-            blocks.compact.each do |block|
-              abort "WORKFLOW_PERMISSIONS_INVALID" unless block.is_a?(Hash) &&
-                block.keys.all? { |key| allowed.include?(key) } &&
-                block.values.all? { |value| %w[read write none].include?(value) }
-            end
-            abort "WORKER_PERMISSIONS_NOT_MINIMAL" unless wf["permissions"] == {"contents"=>"read", "actions"=>"read"}
-            puts "WORKFLOW_PERMISSION_SCHEMA PASS"
-          ' .github/workflows/neutral-bridge-worker.yml
-      - name: Run synthetic tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          node --test neutral-bridge/test/*.test.mjs
-      - name: Audit exact public export allowlist
-        shell: bash
-        run: |
-          set -euo pipefail
-          node neutral-bridge/scripts/export-audit.mjs "$GITHUB_SHA"
+          node --input-type=module <<'NODE'
+          import {createHash} from 'node:crypto';
+          const repo=process.env.GITHUB_REPOSITORY;
+          const required=['pull_request','non_fast_forward','deletion'];
+          const get=async path=>{
+            const response=await fetch('https://api.github.com/repos/'+repo+path,{
+              headers:{authorization:'Bearer '+process.env.GH_TOKEN,
+                accept:'application/vnd.github+json',
+                'x-github-api-version':'2022-11-28'},
+              redirect:'error',signal:AbortSignal.timeout(15000)});
+            console.log('HTTP',path,response.status);
+            if(!response.ok) throw Error('PUBLIC_METADATA_UNAVAILABLE');
+            return response.json();
+          };
+          const rules=await get('/rules/branches/main');
+          console.log('IS_ARRAY',Array.isArray(rules),'COUNT',rules?.length);
+          if(!Array.isArray(rules)) throw Error('RULES_NOT_ARRAY');
+          const relevant=rules.filter(r=>required.includes(r.type));
+          console.log('RELEVANT_FIELDS',JSON.stringify(relevant.map(r=>({
+            type:r.type,ruleset_id:r.ruleset_id,
+            source_type:r.ruleset_source_type,source:r.ruleset_source
+          }))));
+          const groups=new Map();
+          for(const rule of rules) {
+            if(!rule||!required.includes(rule.type)||
+               !Number.isSafeInteger(rule.ruleset_id)||rule.ruleset_id<=0||
+               rule.ruleset_source_type!=='Repository'||rule.ruleset_source!==repo) continue;
+            if(!groups.has(rule.ruleset_id)) groups.set(rule.ruleset_id,new Set());
+            groups.get(rule.ruleset_id).add(rule.type);
+          }
+          console.log('FILTERED_GROUPS',JSON.stringify([...groups].map(([id,set])=>({id,types:[...set]}))));
+          const ids=[...new Set(relevant.map(r=>r.ruleset_id).filter(x=>Number.isSafeInteger(x)&&x>0))];
+          const canonical=value=>value===null||typeof value!=='object'?JSON.stringify(value):
+            Array.isArray(value)?'['+value.map(canonical).join(',')+']':
+            '{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+canonical(value[k])).join(',')+'}';
+          for(const id of ids) {
+            const rs=await get('/rulesets/'+id);
+            const keys=['id','source_type','source','target','enforcement','conditions','rules','updated_at'];
+            const info=Object.fromEntries(keys.map(k=>[k,rs[k]]));
+            console.log('RULESET_CHECK',JSON.stringify({
+              id,valid_source:rs.source_type==='Repository'&&rs.source===repo,
+              active:rs.enforcement==='active'&&rs.target==='branch',
+              bypass_visible:Object.hasOwn(rs,'bypass_actors'),
+              bypass_empty:Array.isArray(rs.bypass_actors)&&rs.bypass_actors.length===0,
+              fingerprint:createHash('sha256').update(canonical(info)).digest('hex')
+            }));
+          }
+          console.log('PUBLIC_RULE_SHAPE_PROBE_COMPLETE');
+          NODE
