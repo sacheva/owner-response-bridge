@@ -55,17 +55,15 @@ export class GitHubStateAdapter {
     if(bridgeResponse.status!==200) throw new Stop('STATE_BRIDGE_REPOSITORY_UNVERIFIED');
     let bridge;
     try{bridge=await bridgeResponse.json();}catch{throw new Stop('STATE_BRIDGE_REPOSITORY_UNVERIFIED');}
+    // Repository permissions describe the owner's role, not the grants of a fine-grained PAT.
+    // State-only token scope must be independently attested before commissioning.
     if(bridge.id!==this.bridgeRepository.id||bridge.full_name!==this.bridgeRepository.owner+'/'+this.bridgeRepository.repository||
-      bridge.private!==false||!bridge.permissions||bridge.permissions.push!==false||bridge.permissions.admin!==false||bridge.permissions.maintain!==false||
-      bridge.permissions.triage!==false||bridge.permissions.pull!==true)
-      throw new Stop('STATE_TOKEN_HAS_BRIDGE_WRITE_ACCESS');
+      bridge.private!==false) throw new Stop('STATE_BRIDGE_REPOSITORY_UNVERIFIED');
   }
   async verifyRepository() {
     const repo=await this.call('/repos/'+this.owner+'/'+this.repo);
-    if(repo.id!==this.repositoryId||repo.full_name!==this.owner+'/'+this.repo||repo.private!==false||
-      repo.permissions?.push!==true||repo.permissions?.admin!==false||repo.permissions?.maintain!==false||
-      repo.permissions?.triage!==false||repo.permissions?.pull!==true)
-      throw new Stop('STATE_REPOSITORY_IDENTITY_INVALID');
+    if(repo.id!==this.repositoryId||repo.full_name!==this.owner+'/'+this.repo||
+      repo.private!==false) throw new Stop('STATE_REPOSITORY_IDENTITY_INVALID');
     await this.verifyIsolation();
     const effective=await this.call('/repos/'+this.owner+'/'+this.repo+'/rules/branches/'+encodeURIComponent(this.branch));
     if(!Array.isArray(effective)) throw new Stop('STATE_RULES_UNVERIFIED');
