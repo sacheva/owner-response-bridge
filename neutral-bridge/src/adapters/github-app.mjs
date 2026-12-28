@@ -108,9 +108,11 @@ export class GitHubAppIssueAdapter {
       Object.keys(installation.permissions).some(k=>!['issues','metadata'].includes(k))||
       (installation.permissions.metadata!==undefined&&installation.permissions.metadata!=='read')||
       typeof app.slug!=='string'||!/^[a-z0-9-]+$/.test(app.slug)) throw new Stop('APP_INSTALLATION_IDENTITY_INVALID');
-    const bot=await this.raw('/users/'+app.slug+'[bot]');
-    if(bot.id!==this.appBotUserId||bot.type!=='Bot') throw new Stop('APP_BOT_IDENTITY_INVALID');
+    // Use the stable account ID and the scoped installation token, not anonymous slug lookup.
     await this.ready();
+    const bot=await this.raw('/user/'+this.appBotUserId,{token:this.token});
+    if(bot.id!==this.appBotUserId||bot.type!=='Bot'||bot.login!==app.slug+'[bot]')
+      throw new Stop('APP_BOT_IDENTITY_INVALID');
     const installed=await this.raw('/installation/repositories?per_page=100',{token:this.token});
     if(installed.total_count!==1||!Array.isArray(installed.repositories)||
       installed.repositories.length!==1||installed.repositories[0]?.id!==this.repositoryId)
