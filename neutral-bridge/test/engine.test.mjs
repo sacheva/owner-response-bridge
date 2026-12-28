@@ -410,6 +410,38 @@ test('source cannot be open over 23 hours and cannot revive after 24h',async()=>
  assert.throws(()=>validateQuestion(within,within.expiresAt),
    e=>e.code==='QUESTION_INVALID_OR_EXPIRED');
 });
+test('seven days of scheduled idle polls refresh inbox coverage without cursor movement or per-poll journal writes',async()=>{
+ const s=setup(),active=await commission(s);
+ let now=110,polls=0;
+ const original=s.telegram.getUpdates.bind(s.telegram);
+ s.telegram.getUpdates=async offset=>{polls++;return original(offset);};
+ const idle=new OwnerBridge({identity,telegram:s.telegram,issue:s.issue,journal:s.journal,
+   runVerifier:active.runVerifier,clock:()=>now,config:{
+     mode:'ACTIVE',exclusiveConsumer:true,protectionVerified:true,run}});
+ for(let i=1;i<=7*48;i++){
+   now=110+i*1800;
+   assert.deepEqual(await idle.observeIdleInbox(),[]);
+ }
+ const state=await idle.state();
+ assert.equal(polls,7*48);
+ assert.equal(state.cursor,1);
+ assert.equal(state.inboxSeenAt,now);
+ assert.equal(s.journal.events.filter(e=>e.type==='INBOX_CHECK').length,15);
+ const fresh={...question,id:8,version:2,digest:'c'.repeat(64),expiresAt:now+3600};
+ assert.equal(await idle.sendQuestion(fresh),'QUESTION_SENT');
+});
+test('idle inbox observation never acknowledges or advances over unread Telegram updates',async()=>{
+ const s=setup(),active=await commission(s);
+ const update={update_id:1,message:{message_id:92,date:106,text:'unbound message',
+   from:{id:40,is_bot:false},chat:{id:50,type:'private'}}};
+ s.telegram.updates.push(update);
+ const pending=await active.observeIdleInbox();
+ assert.deepEqual(pending,[update]);
+ const state=await active.state();
+ assert.equal(state.cursor,1);
+ assert.deepEqual(await s.telegram.getUpdates(state.cursor),[update]);
+ assert.equal(s.journal.events.filter(e=>e.type==='CURSOR').length,1);
+});
 test('six-day no-inbox checkpoint blocks old high offset without Telegram reset',async()=>{
  const s=setup(),active=await commission(s);
  const state=await active.state();
