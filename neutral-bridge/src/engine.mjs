@@ -46,15 +46,33 @@ export class OwnerBridge {
   assertInboxCoverage(state,now=this.clock()){
     if(!Number.isSafeInteger(now)||now<=0) throw new Stop('INBOX_CLOCK_INVALID');
     if(state.cursor>0&&(state.inboxSeenAt===null||
-      now<state.inboxSeenAt||now-state.inboxSeenAt>=6*86400))
+      now<state.inboxSeenAt||now-state.inboxSeenAt>=23*3600))
+      throw new Stop('INBOX_POLL_GAP_MANUAL_REVIEW');
+    if(state.cursor>0&&(state.lastUpdateAt===null||
+      now<state.lastUpdateAt||now-state.lastUpdateAt>=6*86400))
       throw new Stop('INBOX_OFFSET_GAP_MANUAL_REVIEW');
   }
   async observeInbox(state){
     this.assertInboxCoverage(state);
     const batch=await this.telegram.getUpdates(state.cursor);
     if(!Array.isArray(batch)||batch.length>100) throw new Stop('UPDATE_BATCH_INVALID');
-    // Store coverage at most twice daily, not once per scheduled empty poll.
-    if(state.inboxSeenAt===null||this.clock()-state.inboxSeenAt>=12*3600)
+    const ids=batch.map(update=>update?.update_id);
+    if(ids.some(id=>!Number.isSafeInteger(id)||id<0))
+      throw new Stop('UPDATE_ID_INVALID');
+    if(ids.some(id=>id<state.cursor))
+      throw new Stop('INBOX_UPDATE_SEQUENCE_REGRESSION');
+    if(ids.length) {
+      const latest=Math.max(...ids);
+      if(state.lastUpdateId!==null&&latest<state.lastUpdateId)
+        throw new Stop('INBOX_UPDATE_SEQUENCE_REGRESSION');
+      if(state.lastUpdateId===null||latest>state.lastUpdateId)
+        await this.journal.append(await this.journal.read(),{
+          type:'INBOX_ACTIVITY',at:this.clock(),updateId:latest});
+    }
+    // Poll freshness is separate from update-ID activity. Empty polls do not
+    // extend the one-week Telegram update-ID sequence horizon.
+    const current=await this.state();
+    if(current.inboxSeenAt===null||this.clock()-current.inboxSeenAt>=12*3600)
       await this.journal.append(await this.journal.read(),{
         type:'INBOX_CHECK',at:this.clock()});
     return batch;
