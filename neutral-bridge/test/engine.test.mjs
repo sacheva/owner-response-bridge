@@ -511,6 +511,60 @@ test('legacy journal derives update-ID activity from the check before its durabl
  assert.equal(state.lastUpdateAt,110);
  assert.equal(state.lastUpdateId,0);
 });
+test('manual recovery assessment is read-only, tip-pinned, repeatable and refuses to resume',async()=>{
+ const s=setup(),active=await commission(s);
+ const tip='a'.repeat(40),snapshot=s.journal.read.bind(s.journal);
+ s.journal.read=async()=>({...await snapshot(),tip});
+ s.issue.currentQuestions=[];
+ const before=structuredClone(s.journal.events),sent=s.telegram.sent.length;
+ let offset=null;
+ s.telegram.getUpdates=async value=>{offset=value;return [];};
+ const late=new OwnerBridge({identity,telegram:s.telegram,issue:s.issue,journal:s.journal,
+   runVerifier:active.runVerifier,clock:()=>110+23*3600+1,config:{
+     mode:'ACTIVE',exclusiveConsumer:true,protectionVerified:true,run}});
+ assert.equal(await late.assessInboxRecovery(tip),'RECOVERY_MANUAL_REVIEW_REQUIRED');
+ assert.equal(offset,0);
+ assert.equal(await late.assessInboxRecovery(tip),'RECOVERY_MANUAL_REVIEW_REQUIRED');
+ assert.deepEqual(s.journal.events,before);
+ assert.equal(s.telegram.sent.length,sent);
+ assert.equal((await late.state()).cursor,1);
+});
+test('manual recovery assessment refuses changed tip, open questions and pending queue',async()=>{
+ const s=setup(),active=await commission(s),tip='b'.repeat(40);
+ const original=s.journal.read.bind(s.journal);
+ let currentTip=tip;
+ s.journal.read=async()=>({...await original(),tip:currentTip});
+ s.issue.currentQuestions=[];
+ const late=new OwnerBridge({identity,telegram:s.telegram,issue:s.issue,journal:s.journal,
+   runVerifier:active.runVerifier,clock:()=>110+23*3600+1,config:{
+     mode:'ACTIVE',exclusiveConsumer:true,protectionVerified:true,run}});
+ await assert.rejects(()=>late.assessInboxRecovery('bad'),e=>e.code==='RECOVERY_TIP_INVALID');
+ await assert.rejects(()=>late.assessInboxRecovery('c'.repeat(40)),e=>e.code==='RECOVERY_TIP_CHANGED');
+ s.issue.currentQuestions=[question];
+ await assert.rejects(()=>late.assessInboxRecovery(tip),e=>e.code==='RECOVERY_OPEN_QUESTIONS');
+ s.issue.currentQuestions=[];
+ const pending={update_id:1,message:{message_id:9,date:110,text:'/help',
+   from:{id:40,is_bot:false},chat:{id:50,type:'private'}}};
+ s.telegram.updates.push(pending);
+ await assert.rejects(()=>late.assessInboxRecovery(tip),e=>e.code==='RECOVERY_PENDING_UPDATES');
+ s.telegram.updates=[];
+ const oldGet=s.telegram.getUpdates.bind(s.telegram);
+ s.telegram.getUpdates=async offset=>{currentTip='d'.repeat(40);return oldGet(offset);};
+ await assert.rejects(()=>late.assessInboxRecovery(tip),e=>e.code==='RECOVERY_TIP_CHANGED');
+ assert.equal((await late.state()).cursor,1);
+});
+test('manual recovery assessment refuses ambiguous sends and unfinished receipts',async()=>{
+ const s=setup(),active=await commission(s),tip='a'.repeat(40);
+ const read=s.journal.read.bind(s.journal);
+ s.journal.read=async()=>({...await read(),tip});
+ s.issue.currentQuestions=[];
+ const late=new OwnerBridge({identity,telegram:s.telegram,issue:s.issue,journal:s.journal,
+   runVerifier:active.runVerifier,clock:()=>110+23*3600+1,config:{
+     mode:'ACTIVE',exclusiveConsumer:true,protectionVerified:true,run}});
+ await s.journal.append(await s.journal.read(),{type:'SEND_INTENT',questionId:7,
+   version:question.version,digest:question.digest});
+ await assert.rejects(()=>late.assessInboxRecovery(tip),e=>e.code==='RECOVERY_UNSETTLED_JOURNAL');
+});
 test('rollback disables future operation',async()=>{
   const s=setup();await s.bridge.enroll();assert.equal(await s.bridge.rollback(),'OFF');
   await assert.rejects(()=>s.bridge.beginTest(),e=>e.code==='MODE_OFF');
