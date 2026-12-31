@@ -15,11 +15,23 @@ export class TelegramAdapter {
         method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body),
         redirect:'error',signal:AbortSignal.timeout(15000)
       });
-    } catch { throw new Stop('TELEGRAM_UNAVAILABLE'); }
-    if(!response.ok) throw new Stop('TELEGRAM_HTTP_FAILURE');
+    } catch (error) {
+      // Fixed method/class codes only. Raw errors, URLs and HTTP bodies may
+      // contain the bot credential and are never attached or logged.
+      const tag={getMe:'GETME',getChat:'GETCHAT',getWebhookInfo:'GETWEBHOOKINFO'}[method];
+      if(tag) {
+        const kind=error?.name==='AbortError'||error?.name==='TimeoutError'?'TIMEOUT':'NETWORK';
+        throw new Stop('TELEGRAM_PREFLIGHT_'+tag+'_'+kind);
+      }
+      throw new Stop('TELEGRAM_UNAVAILABLE');
+    }
+    const tag={getMe:'GETME',getChat:'GETCHAT',getWebhookInfo:'GETWEBHOOKINFO'}[method];
+    if(!response.ok) throw new Stop(tag?'TELEGRAM_PREFLIGHT_'+tag+'_HTTP':'TELEGRAM_HTTP_FAILURE');
     let payload;
-    try { payload=await response.json(); } catch { throw new Stop('TELEGRAM_RESPONSE_INVALID'); }
-    if(payload?.ok!==true||!Object.hasOwn(payload,'result')) throw new Stop('TELEGRAM_RESPONSE_INVALID');
+    try { payload=await response.json(); }
+    catch { throw new Stop(tag?'TELEGRAM_PREFLIGHT_'+tag+'_RESPONSE':'TELEGRAM_RESPONSE_INVALID'); }
+    if(payload?.ok!==true||!Object.hasOwn(payload,'result'))
+      throw new Stop(tag?'TELEGRAM_PREFLIGHT_'+tag+'_RESPONSE':'TELEGRAM_RESPONSE_INVALID');
     return payload.result;
   }
   async preflight() {
