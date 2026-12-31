@@ -23,6 +23,23 @@ test('Telegram adapter rejects webhook and never exposes queue reset methods',as
  assert.equal(calls.some(x=>x.url.includes('deleteWebhook')),false);
  assert.equal(calls.some(x=>JSON.stringify(x.options.body||'').includes('drop_pending_updates')),false);
 });
+test('Telegram preflight reports only fixed read-only method and failure class',async()=>{
+ for(const [method,label] of [['getMe','GETME'],['getChat','GETCHAT'],['getWebhookInfo','GETWEBHOOKINFO']]){
+   for(const [name,expected] of [['TimeoutError','TIMEOUT'],['TypeError','NETWORK']]){
+     const adapter=new TelegramAdapter({token:'123456:synthetic',identity:{botId:3,privateChatId:5},
+       fetchImpl:async url=>{
+         assert.ok(url.endsWith('/'+method));
+         throw Object.assign(new Error('UNSAFE_SECRET_TEXT'),{name});
+       }});
+     await assert.rejects(()=>adapter.call(method),e=>
+       e.code==='TELEGRAM_PREFLIGHT_'+label+'_'+expected&&
+       !String(e.message).includes('UNSAFE_SECRET_TEXT')&&!e.cause);
+   }
+   const adapter=new TelegramAdapter({token:'123456:synthetic',identity:{botId:3,privateChatId:5},
+     fetchImpl:async()=>new Response('',{status:503})});
+   await assert.rejects(()=>adapter.call(method),e=>e.code==='TELEGRAM_PREFLIGHT_'+label+'_HTTP');
+ }
+});
 test('GitHub App adapter pins app, installation, bot and one private repository',async()=>{
  const {privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
  const comments=[];
