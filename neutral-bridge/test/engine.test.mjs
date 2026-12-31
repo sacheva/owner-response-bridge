@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {OwnerBridge} from '../src/engine.mjs';
-import {selectReviewableReceipt,validateQuestion} from '../src/protocol.mjs';
+import {selectReviewableReceipt,validateQuestion,reduce} from '../src/protocol.mjs';
 
 class MemoryJournal {
   constructor(){this.events=[];}
@@ -410,24 +410,160 @@ test('source cannot be open over 23 hours and cannot revive after 24h',async()=>
  assert.throws(()=>validateQuestion(within,within.expiresAt),
    e=>e.code==='QUESTION_INVALID_OR_EXPIRED');
 });
-test('six-day no-inbox checkpoint blocks old high offset without Telegram reset',async()=>{
+test('scheduled empty polls refresh poll freshness but do not extend the update-ID horizon',async()=>{
  const s=setup(),active=await commission(s);
- const state=await active.state();
- assert.equal(state.cursor,1);assert.equal(state.inboxSeenAt,110);
- const now=110+6*86400+1;
+ let now=110,polls=0;
+ const original=s.telegram.getUpdates.bind(s.telegram);
+ s.telegram.getUpdates=async offset=>{polls++;return original(offset);};
+ const idle=new OwnerBridge({identity,telegram:s.telegram,issue:s.issue,journal:s.journal,
+   runVerifier:active.runVerifier,clock:()=>now,config:{
+     mode:'ACTIVE',exclusiveConsumer:true,protectionVerified:true,run}});
+ for(let i=1;i<6*48;i++){
+   now=110+i*1800;
+   assert.deepEqual(await idle.observeIdleInbox(),[]);
+ }
+ const state=await idle.state();
+ assert.equal(polls,6*48-1);
+ assert.equal(state.cursor,1);
+ assert.equal(state.inboxSeenAt,110+264*1800);
+ assert.equal(state.lastUpdateAt,110);
+ assert.equal(state.lastUpdateId,0);
+ const fresh={...question,id:8,version:now-100,digest:'c'.repeat(64),expiresAt:now+3600};
+ assert.equal(await idle.sendQuestion(fresh),'QUESTION_SENT');
+});
+test('six days without new Telegram updates stop despite successful scheduled idle polls',async()=>{
+ const s=setup(),active=await commission(s);
+ let now=110;
+ const idle=new OwnerBridge({identity,telegram:s.telegram,issue:s.issue,journal:s.journal,
+   runVerifier:active.runVerifier,clock:()=>now,config:{
+     mode:'ACTIVE',exclusiveConsumer:true,protectionVerified:true,run}});
+ for(let i=1;i<6*48;i++){
+   now=110+i*1800;
+   assert.deepEqual(await idle.observeIdleInbox(),[]);
+ }
+ now=110+6*86400;
+ const fresh={...question,id:8,version:now-100,digest:'c'.repeat(64),expiresAt:now+3600};
+ const before=s.telegram.sent.length;
+ await assert.rejects(()=>idle.observeIdleInbox(),
+   e=>e.code==='INBOX_OFFSET_GAP_MANUAL_REVIEW');
+ await assert.rejects(()=>idle.sendQuestion(fresh),
+   e=>e.code==='INBOX_OFFSET_GAP_MANUAL_REVIEW');
+ const state=await idle.state();
+ assert.equal(state.cursor,1);
+ assert.equal(state.lastUpdateAt,110);
+ assert.equal(state.inboxSeenAt,110+264*1800);
+ assert.equal(s.telegram.sent.length,before);
+});
+test('23-hour polling outage stops before Telegram retention can expire updates',async()=>{
+ const s=setup(),active=await commission(s),now=110+23*3600+1;
  const late=new OwnerBridge({identity,telegram:s.telegram,issue:s.issue,journal:s.journal,
    runVerifier:active.runVerifier,clock:()=>now,config:{
-     mode:'ACTIVE',exclusiveConsumer:true,protectionVerified:true,
-     run:{...run,runId:102}}});
- const freshQuestion={...question,id:8,version:now-100,expiresAt:now+100};
+     mode:'ACTIVE',exclusiveConsumer:true,protectionVerified:true,run}});
+ const fresh={...question,id:8,version:now-100,digest:'c'.repeat(64),expiresAt:now+3600};
  const before=s.telegram.sent.length;
- await assert.rejects(()=>late.sendQuestion(freshQuestion),
-   e=>e.code==='INBOX_OFFSET_GAP_MANUAL_REVIEW');
- await assert.rejects(()=>late.observeInbox(state),
-   e=>e.code==='INBOX_OFFSET_GAP_MANUAL_REVIEW');
- assert.equal(s.telegram.sent.length,before);
+ await assert.rejects(()=>late.observeIdleInbox(),
+   e=>e.code==='INBOX_POLL_GAP_MANUAL_REVIEW');
+ await assert.rejects(()=>late.sendQuestion(fresh),
+   e=>e.code==='INBOX_POLL_GAP_MANUAL_REVIEW');
  assert.equal((await late.state()).cursor,1);
- assert.equal((await late.state()).inboxSeenAt,110);
+ assert.equal(s.telegram.sent.length,before);
+});
+test('idle inbox records new update activity once without acknowledging or advancing cursor',async()=>{
+ const s=setup(),active=await commission(s);
+ let now=110+3600;
+ const idle=new OwnerBridge({identity,telegram:s.telegram,issue:s.issue,journal:s.journal,
+   runVerifier:active.runVerifier,clock:()=>now,config:{
+     mode:'ACTIVE',exclusiveConsumer:true,protectionVerified:true,run}});
+ const activityBefore=s.journal.events.filter(e=>e.type==='INBOX_ACTIVITY').length;
+ const update={update_id:1,message:{message_id:92,date:106,text:'unbound message',
+   from:{id:40,is_bot:false},chat:{id:50,type:'private'}}};
+ s.telegram.updates.push(update);
+ assert.deepEqual(await idle.observeIdleInbox(),[update]);
+ let state=await idle.state();
+ assert.equal(state.cursor,1);
+ assert.equal(state.lastUpdateAt,now);
+ assert.equal(state.lastUpdateId,1);
+ assert.equal(s.journal.events.filter(e=>e.type==='INBOX_ACTIVITY').length,activityBefore+1);
+ now+=3600;
+ assert.deepEqual(await idle.observeIdleInbox(),[update]);
+ state=await idle.state();
+ assert.equal(state.cursor,1);
+ assert.equal(state.lastUpdateAt,110+3600);
+ assert.equal(s.journal.events.filter(e=>e.type==='INBOX_ACTIVITY').length,activityBefore+1);
+ assert.deepEqual(await s.telegram.getUpdates(state.cursor),[update]);
+ assert.equal(s.journal.events.filter(e=>e.type==='CURSOR').length,1);
+});
+test('legacy journal derives update-ID activity from the check before its durable TEST reply',()=>{
+ const state=reduce([
+   {type:'ENROLL',...identity},
+   {type:'TEST_INTENT'},
+   {type:'TEST_BOUND',messageId:1,sentAt:100},
+   {type:'INBOX_CHECK',at:110},
+   {type:'TEST_REPLY_SEEN',updateId:0,messageId:2},
+   {type:'TEST_ACK_INTENT'},
+   {type:'TEST_ACKED'},
+   {type:'CURSOR',next:1},
+   {type:'TEST_COMPLETE',run},
+   {type:'ACTIVATE'}
+ ]);
+ assert.equal(state.mode,'ACTIVE');
+ assert.equal(state.cursor,1);
+ assert.equal(state.lastUpdateAt,110);
+ assert.equal(state.lastUpdateId,0);
+});
+test('manual recovery assessment is read-only, tip-pinned, repeatable and refuses to resume',async()=>{
+ const s=setup(),active=await commission(s);
+ const tip='a'.repeat(40),snapshot=s.journal.read.bind(s.journal);
+ s.journal.read=async()=>({...await snapshot(),tip});
+ s.issue.currentQuestions=[];
+ const before=structuredClone(s.journal.events),sent=s.telegram.sent.length;
+ let offset=null;
+ s.telegram.getUpdates=async value=>{offset=value;return [];};
+ const late=new OwnerBridge({identity,telegram:s.telegram,issue:s.issue,journal:s.journal,
+   runVerifier:active.runVerifier,clock:()=>110+23*3600+1,config:{
+     mode:'ACTIVE',exclusiveConsumer:true,protectionVerified:true,run}});
+ assert.equal(await late.assessInboxRecovery(tip),'RECOVERY_MANUAL_REVIEW_REQUIRED');
+ assert.equal(offset,0);
+ assert.equal(await late.assessInboxRecovery(tip),'RECOVERY_MANUAL_REVIEW_REQUIRED');
+ assert.deepEqual(s.journal.events,before);
+ assert.equal(s.telegram.sent.length,sent);
+ assert.equal((await late.state()).cursor,1);
+});
+test('manual recovery assessment refuses changed tip, open questions and pending queue',async()=>{
+ const s=setup(),active=await commission(s),tip='b'.repeat(40);
+ const original=s.journal.read.bind(s.journal);
+ let currentTip=tip;
+ s.journal.read=async()=>({...await original(),tip:currentTip});
+ s.issue.currentQuestions=[];
+ const late=new OwnerBridge({identity,telegram:s.telegram,issue:s.issue,journal:s.journal,
+   runVerifier:active.runVerifier,clock:()=>110+23*3600+1,config:{
+     mode:'ACTIVE',exclusiveConsumer:true,protectionVerified:true,run}});
+ await assert.rejects(()=>late.assessInboxRecovery('bad'),e=>e.code==='RECOVERY_TIP_INVALID');
+ await assert.rejects(()=>late.assessInboxRecovery('c'.repeat(40)),e=>e.code==='RECOVERY_TIP_CHANGED');
+ s.issue.currentQuestions=[question];
+ await assert.rejects(()=>late.assessInboxRecovery(tip),e=>e.code==='RECOVERY_OPEN_QUESTIONS');
+ s.issue.currentQuestions=[];
+ const pending={update_id:1,message:{message_id:9,date:110,text:'/help',
+   from:{id:40,is_bot:false},chat:{id:50,type:'private'}}};
+ s.telegram.updates.push(pending);
+ await assert.rejects(()=>late.assessInboxRecovery(tip),e=>e.code==='RECOVERY_PENDING_UPDATES');
+ s.telegram.updates=[];
+ const oldGet=s.telegram.getUpdates.bind(s.telegram);
+ s.telegram.getUpdates=async offset=>{currentTip='d'.repeat(40);return oldGet(offset);};
+ await assert.rejects(()=>late.assessInboxRecovery(tip),e=>e.code==='RECOVERY_TIP_CHANGED');
+ assert.equal((await late.state()).cursor,1);
+});
+test('manual recovery assessment refuses ambiguous sends and unfinished receipts',async()=>{
+ const s=setup(),active=await commission(s),tip='a'.repeat(40);
+ const read=s.journal.read.bind(s.journal);
+ s.journal.read=async()=>({...await read(),tip});
+ s.issue.currentQuestions=[];
+ const late=new OwnerBridge({identity,telegram:s.telegram,issue:s.issue,journal:s.journal,
+   runVerifier:active.runVerifier,clock:()=>110+23*3600+1,config:{
+     mode:'ACTIVE',exclusiveConsumer:true,protectionVerified:true,run}});
+ await s.journal.append(await s.journal.read(),{type:'SEND_INTENT',questionId:7,
+   version:question.version,digest:question.digest});
+ await assert.rejects(()=>late.assessInboxRecovery(tip),e=>e.code==='RECOVERY_UNSETTLED_JOURNAL');
 });
 test('rollback disables future operation',async()=>{
   const s=setup();await s.bridge.enroll();assert.equal(await s.bridge.rollback(),'OFF');

@@ -46,18 +46,85 @@ export class OwnerBridge {
   assertInboxCoverage(state,now=this.clock()){
     if(!Number.isSafeInteger(now)||now<=0) throw new Stop('INBOX_CLOCK_INVALID');
     if(state.cursor>0&&(state.inboxSeenAt===null||
-      now<state.inboxSeenAt||now-state.inboxSeenAt>=6*86400))
+      now<state.inboxSeenAt||now-state.inboxSeenAt>=23*3600))
+      throw new Stop('INBOX_POLL_GAP_MANUAL_REVIEW');
+    if(state.cursor>0&&(state.lastUpdateAt===null||
+      now<state.lastUpdateAt||now-state.lastUpdateAt>=6*86400))
       throw new Stop('INBOX_OFFSET_GAP_MANUAL_REVIEW');
   }
   async observeInbox(state){
     this.assertInboxCoverage(state);
     const batch=await this.telegram.getUpdates(state.cursor);
     if(!Array.isArray(batch)||batch.length>100) throw new Stop('UPDATE_BATCH_INVALID');
-    // Store coverage at most twice daily, not once per scheduled empty poll.
-    if(state.inboxSeenAt===null||this.clock()-state.inboxSeenAt>=12*3600)
+    const ids=batch.map(update=>update?.update_id);
+    if(ids.some(id=>!Number.isSafeInteger(id)||id<0))
+      throw new Stop('UPDATE_ID_INVALID');
+    if(ids.some(id=>id<state.cursor))
+      throw new Stop('INBOX_UPDATE_SEQUENCE_REGRESSION');
+    if(ids.length) {
+      const latest=Math.max(...ids);
+      if(state.lastUpdateId!==null&&latest<state.lastUpdateId)
+        throw new Stop('INBOX_UPDATE_SEQUENCE_REGRESSION');
+      if(state.lastUpdateId===null||latest>state.lastUpdateId)
+        await this.journal.append(await this.journal.read(),{
+          type:'INBOX_ACTIVITY',at:this.clock(),updateId:latest});
+    }
+    // Poll freshness is separate from update-ID activity. Empty polls do not
+    // extend the one-week Telegram update-ID sequence horizon.
+    const current=await this.state();
+    if(current.inboxSeenAt===null||this.clock()-current.inboxSeenAt>=12*3600)
       await this.journal.append(await this.journal.read(),{
         type:'INBOX_CHECK',at:this.clock()});
     return batch;
+  }
+  async observeIdleInbox(){
+    const state=await this.preflight();
+    if(this.config.mode!=='ACTIVE'||state.mode!=='ACTIVE'||!state.testComplete)
+      throw new Stop('LIVE_MODE_NOT_READY');
+    return this.observeInbox(state);
+  }
+  // Diagnostic-only phase of manual recovery. It cannot reset, acknowledge or
+  // advance the Telegram offset, append an event or authorize future sends.
+  async assessInboxRecovery(expectedTip){
+    if(typeof expectedTip!=='string'||!/^[0-9a-f]{40}$/.test(expectedTip))
+      throw new Stop('RECOVERY_TIP_INVALID');
+    const prior=await this.preflight();
+    if(this.config.mode!=='ACTIVE'||prior.mode!=='ACTIVE'||!prior.testComplete||
+       prior.disabled||prior.cursor===0) throw new Stop('RECOVERY_STATE_NOT_READY');
+    const snapshot=await this.journal.read();
+    if(snapshot.tip!==expectedTip) throw new Stop('RECOVERY_TIP_CHANGED');
+    const state=reduce(snapshot.events);
+    const now=this.clock();
+    if(!positive(now)||(state.inboxSeenAt!==null&&now<state.inboxSeenAt)||
+       (state.lastUpdateAt!==null&&now<state.lastUpdateAt))
+      throw new Stop('RECOVERY_CLOCK_INVALID');
+    if(state.inboxSeenAt!==null&&now-state.inboxSeenAt<23*3600&&
+       state.lastUpdateAt!==null&&now-state.lastUpdateAt<6*86400)
+      throw new Stop('RECOVERY_GAP_NOT_PRESENT');
+    const receipts=[...state.receipts.values()];
+    if(!state.testAcked||state.testAckIntent&&!state.testAcked||
+       [...state.ackIntents].some(id=>!state.acked.has(id))||
+       receipts.some(r=>!state.finalized.has(r.updateId))||
+       state.followups.size>0||
+       [...state.intents.keys()].some(id=>
+         !state.invalidated.has(id)&&!receipts.some(r=>r.questionId===id&&state.finalized.has(r.updateId)))||
+       [...state.questions.keys()].some(id=>
+         !state.invalidated.has(id)&&!receipts.some(r=>r.questionId===id&&state.finalized.has(r.updateId))))
+      throw new Stop('RECOVERY_UNSETTLED_JOURNAL');
+    const questions=await this.issue.getOpenQuestions();
+    if(!Array.isArray(questions)||questions.length>0)
+      throw new Stop('RECOVERY_OPEN_QUESTIONS');
+    // Offset 0 is observational: unlike an offset greater than a pending ID
+    // it cannot acknowledge old updates or skip IDs after a week-long gap.
+    const pending=await this.telegram.getUpdates(0);
+    if(!Array.isArray(pending)||pending.length>100)
+      throw new Stop('RECOVERY_QUEUE_UNVERIFIED');
+    if(pending.length>0) throw new Stop('RECOVERY_PENDING_UPDATES');
+    const after=await this.journal.read();
+    if(after.tip!==expectedTip) throw new Stop('RECOVERY_TIP_CHANGED');
+    // A currently empty queue cannot prove Telegram retained messages >24h.
+    // Independent 00/owner reconciliation is mandatory before ANY new epoch.
+    return 'RECOVERY_MANUAL_REVIEW_REQUIRED';
   }
   async enroll(){
     await this.preflight();const snap=await this.journal.read();
