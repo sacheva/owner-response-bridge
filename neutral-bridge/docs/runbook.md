@@ -100,6 +100,43 @@ Set the three verification flags to true only after the corresponding independen
   exact version manually; no automatic closing, financial action or execution.
 - If multiple open questions exist, stop and resolve them manually.
 
+## Manual inbox-gap assessment (no automatic recovery)
+
+A scheduled `IDLE` on the original worker is **not** evidence of a successful
+`getUpdates` call. The last durable `INBOX_CHECK` can be older than 23 hours
+even while the schedule continues to run. This threshold is measured against
+the **recorded checkpoint**, which is updated no more than once per 12 hours;
+a fresh empty poll must not extend the six-day last-new-update horizon.
+
+When a poll gap is 23 hours or greater or there has been no newly observed
+update for six days, preserve the existing STOP. Do not replay old `enroll`,
+`test` or `activate` operations. Do not reuse a high Telegram offset to
+inspect a stale inbox: doing so can acknowledge a lower randomly assigned
+update ID after a week of inactivity.
+
+A reviewer may run the isolated `OwnerBridge.assessInboxRecovery(expectedTip)`
+method **only in a separate explicitly reviewed read-only operation**. It
+requires a pinned exact encrypted journal HEAD (40-hex SHA), the original
+identity and active protections, a complete authenticated first-parent
+journal, no open source questions or unsettled journal/ACK/send intents,
+and `getUpdates(0)` with no queue acknowledgement. It refuses pending
+updates and any journal tip change. A clean result is
+`RECOVERY_MANUAL_REVIEW_REQUIRED`, **not** an approval to resume.
+Repeated assessment makes no journal commits, sends no messages and changes
+no cursor. The current worker deliberately has **no recovery dispatch input**.
+
+Before 00 authorizes any later state-changing recovery operation, the owner
+must independently reconcile the original private chat, all unresolved
+questions, possibly ambiguous sends and any replies that may have expired
+from Telegram's 24-hour retention window. The unobserved interval must be
+recorded as an explicit, non-complete history gap tied to the verified tip.
+If any evidence is missing, ID sequence is doubtful, queue is nonempty or
+state changed, remain stopped and use the manual fallback. Even an empty
+queue cannot prove that messages older than 24 hours never existed.
+Never declare historical completeness, discard old answers or reset/advance
+`offset` as a repair. A separate reviewed protocol and 00 authorization
+are required before starting a new observation epoch.
+
 ## Rollback
 
 Set mode to off, stop the consumer and preserve the journal and update queue. Do not delete or reset the state repository, force-update a branch, remove evidence or clear Telegram updates. Restore manual owner review and reconcile the last durable journal tip before restart.
